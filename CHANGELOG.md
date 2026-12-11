@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.7](https://github.com/glennib/envoke/compare/v2.1.6...v2.1.7) - 2026-12-11
+
+### Other
+
+- *(deps)* update rust crate chrono to v0.4.46 ([#164](https://github.com/glennib/envoke/pull/164))
+- *(deps)* update rust crate serde to v1.0.230 ([#163](https://github.com/glennib/envoke/pull/163))
+- *(deps)* update rust crate serde_json to v1.0.157 ([#162](https://github.com/glennib/envoke/pull/162))
+- *(deps)* lock file maintenance ([#161](https://github.com/glennib/envoke/pull/161))
+- *(deps)* update rust crate serde_json to v1.0.156 ([#160](https://github.com/glennib/envoke/pull/160))
+- *(deps)* update dependency cargo:release-plz to v0.5.0 ([#159](https://github.com/glennib/envoke/pull/159))
+- *(deps)* lock file maintenance ([#158](https://github.com/glennib/envoke/pull/158))
+- *(deps)* update dependency cargo-binstall to v1.29.0 ([#157](https://github.com/glennib/envoke/pull/157))
+- *(deps)* update rust to v1.100.1 ([#156](https://github.com/glennib/envoke/pull/156))
+
 ## [2.1.6](https://github.com/glennib/envoke/compare/v2.1.5...v2.1.6) - 2026-11-21
 
 ### Other
