@@ -526,7 +526,7 @@ Usable before *or* after the subcommand.
 | `-O, --override <NAME>` | Activate a named override for source selection. Repeatable. Per variable, at most one active override may be defined. |
 | `--no-parallel` | Resolve `cmd:` and `sh:` sources serially instead of in parallel. |
 | `-q, --quiet` | Suppress informational messages on stderr. |
-| `--log <FILTER>` | Filter for diagnostic log output on stderr, in tracing `EnvFilter` syntax (e.g. `debug`). Off by default. Env: `ENVOKE_LOG`. See [Debugging](#debugging). |
+| `--log <FILTER>` | Filter for diagnostic log output on stderr, in tracing `EnvFilter` syntax (e.g. `debug`). Default: `warn`; `off` disables it. Env: `ENVOKE_LOG`. See [Debugging](#debugging). |
 
 > **Global repeatables and the subcommand boundary.** `--tag` and `--override`
 > are repeatable globals. Specifying them on *both* sides of the subcommand
@@ -752,9 +752,11 @@ cargo nextest run -E 'test(test_name)'
 
 ### Debugging
 
-envoke uses [tracing](https://docs.rs/tracing) for diagnostic output, which is
-off by default. Pass a filter with the global `--log` flag, or set it in the
-`ENVOKE_LOG` environment variable, to see debug messages on stderr:
+envoke uses [tracing](https://docs.rs/tracing) for diagnostic output on stderr.
+Warnings (such as an `--override` name that no variable defines) are printed by
+default, even with `--quiet`; `--log off` silences them. Pass a filter with the
+global `--log` flag, or set it in the `ENVOKE_LOG` environment variable, to see
+debug messages:
 
 ```sh
 envoke render local --log debug

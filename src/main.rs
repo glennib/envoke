@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::IsTerminal;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -65,15 +66,16 @@ struct Cli {
     overrides: Vec<String>,
 
     /// Filter for diagnostic log output on stderr, in tracing `EnvFilter`
-    /// syntax (e.g. `debug` or `envoke::resolve=trace`). Off by default.
+    /// syntax (e.g. `debug` or `envoke::resolve=trace`). `off` disables it.
     #[arg(
         long,
         global = true,
         env = "ENVOKE_LOG",
         value_name = "FILTER",
+        default_value = "warn",
         value_parser = parse_log_filter
     )]
-    log: Option<String>,
+    log: String,
 
     #[command(subcommand)]
     cmd: Cmd,
@@ -272,7 +274,9 @@ fn run() -> miette::Result<()> {
 
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
-        .with_env_filter(EnvFilter::builder().parse_lossy(cli.log.as_deref().unwrap_or_default()))
+        .with_ansi(std::io::stderr().is_terminal())
+        .without_time()
+        .with_env_filter(EnvFilter::builder().parse_lossy(&cli.log))
         .init();
 
     match cli.cmd {
@@ -770,7 +774,7 @@ mod cli_tests {
     #[test]
     fn global_log_after_subcommand() {
         let cli = Cli::try_parse_from(["envoke", "r", "prod", "--log", "debug"]).unwrap();
-        assert_eq!(cli.log.as_deref(), Some("debug"));
+        assert_eq!(cli.log, "debug");
     }
 
     #[test]
@@ -791,6 +795,12 @@ mod cli_tests {
         unsafe {
             std::env::remove_var("ENVOKE_LOG");
         }
-        assert_eq!(cli.log.as_deref(), Some("envoke::resolve=trace"));
+        assert_eq!(cli.log, "envoke::resolve=trace");
+    }
+
+    #[test]
+    fn log_defaults_to_warn() {
+        let cli = Cli::try_parse_from(["envoke", "r", "prod"]).unwrap();
+        assert_eq!(cli.log, "warn");
     }
 }
