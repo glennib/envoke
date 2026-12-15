@@ -64,8 +64,26 @@ struct Cli {
     #[arg(short = 'O', long = "override", global = true, verbatim_doc_comment)]
     overrides: Vec<String>,
 
+    /// Filter for diagnostic log output on stderr, in tracing `EnvFilter`
+    /// syntax (e.g. `debug` or `envoke::resolve=trace`). Off by default.
+    #[arg(
+        long,
+        global = true,
+        env = "ENVOKE_LOG",
+        value_name = "FILTER",
+        value_parser = parse_log_filter
+    )]
+    log: Option<String>,
+
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+fn parse_log_filter(s: &str) -> Result<String, String> {
+    EnvFilter::builder()
+        .parse(s)
+        .map(|_| s.to_owned())
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Subcommand)]
@@ -250,12 +268,12 @@ struct CompletionsArgs {
 }
 
 fn run() -> miette::Result<()> {
+    let cli = Cli::parse();
+
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
-        .with_env_filter(EnvFilter::from_default_env())
+        .with_env_filter(EnvFilter::builder().parse_lossy(cli.log.as_deref().unwrap_or_default()))
         .init();
-
-    let cli = Cli::parse();
 
     match cli.cmd {
         Cmd::Schema => {
@@ -747,5 +765,32 @@ mod cli_tests {
             panic!("expected Render subcommand");
         };
         assert_eq!(args.env, "prod");
+    }
+
+    #[test]
+    fn global_log_after_subcommand() {
+        let cli = Cli::try_parse_from(["envoke", "r", "prod", "--log", "debug"]).unwrap();
+        assert_eq!(cli.log.as_deref(), Some("debug"));
+    }
+
+    #[test]
+    fn invalid_log_filter_is_rejected() {
+        let err = Cli::try_parse_from(["envoke", "--log", "envoke=notalevel", "r", "prod"])
+            .err()
+            .expect("invalid filter should fail to parse");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn envoke_log_fills_flag() {
+        // SAFETY: see `envoke_env_fills_positional`.
+        unsafe {
+            std::env::set_var("ENVOKE_LOG", "envoke::resolve=trace");
+        }
+        let cli = Cli::try_parse_from(["envoke", "r", "prod"]).unwrap();
+        unsafe {
+            std::env::remove_var("ENVOKE_LOG");
+        }
+        assert_eq!(cli.log.as_deref(), Some("envoke::resolve=trace"));
     }
 }
