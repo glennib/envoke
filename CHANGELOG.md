@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0](https://github.com/glennib/envoke/compare/v2.1.7...v2.2.0) - 2026-12-15
+
+### Added
+
+- *(exec)* add --unset-omitted to strip skipped variables from the child
+
+### Other
+
+- fmt nightly
+
 ## [2.1.7](https://github.com/glennib/envoke/compare/v2.1.6...v2.1.7) - 2026-12-15
 
 ### Other
