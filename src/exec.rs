@@ -1,39 +1,57 @@
 //! Exec a subprocess with resolved variables overlaid on the current
 //! process environment.
 
+use std::collections::HashSet;
 use std::process::Command;
 
 use miette::Context;
 use miette::IntoDiagnostic;
 
+use crate::config::Config;
 use crate::resolve::Resolved;
 
-/// Build a `Command` whose environment is the current process env plus the
-/// resolved variables overlaid on top (resolved values win on name
-/// collisions). Stdio is inherited.
+/// Names of variables declared in `config` that are absent from `resolved`:
+/// those whose selected source is `skip` and those excluded by the tag filter.
+pub fn omitted_names<'a>(config: &'a Config, resolved: &[Resolved]) -> Vec<&'a str> {
+    let resolved: HashSet<&str> = resolved.iter().map(|r| r.name.as_str()).collect();
+    config
+        .variables
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !resolved.contains(name))
+        .collect()
+}
+
+/// Build a `Command` whose environment is the current process env minus
+/// `unset`, plus the resolved variables overlaid on top (resolved values win
+/// on name collisions). Stdio is inherited.
 ///
 /// Split from `exec_command` so the env-assembly is testable without spawning.
-fn build_command(program: &str, args: &[String], resolved: &[Resolved]) -> Command {
+fn build_command(program: &str, args: &[String], resolved: &[Resolved], unset: &[&str]) -> Command {
     let mut command = Command::new(program);
     command.args(args);
+    for name in unset {
+        command.env_remove(name);
+    }
     for r in resolved {
         command.env(&r.name, &r.value);
     }
     command
 }
 
-/// Exec `cmd[0] cmd[1..]` with `resolved` overlaid on the current environment.
+/// Exec `cmd[0] cmd[1..]` with `resolved` overlaid on the current environment
+/// and the variables named in `unset` removed from it.
 ///
 /// On Unix this replaces envoke's process image via `execvp` — the child
 /// inherits PID, TTY, signal disposition, and file descriptors; this function
 /// only returns if the exec syscall itself fails. On non-Unix, envoke spawns
 /// the child, waits for it, and terminates with the child's exit code (this
 /// path is best-effort; Unix is the primary target).
-pub fn exec_command(cmd: &[String], resolved: &[Resolved]) -> miette::Result<()> {
+pub fn exec_command(cmd: &[String], resolved: &[Resolved], unset: &[&str]) -> miette::Result<()> {
     debug_assert!(!cmd.is_empty(), "exec_command called with empty cmd");
     let program = &cmd[0];
     let args = &cmd[1..];
-    let mut command = build_command(program, args, resolved);
+    let mut command = build_command(program, args, resolved, unset);
 
     #[cfg(unix)]
     {
@@ -74,7 +92,7 @@ mod tests {
     #[test]
     fn build_command_sets_resolved_env_entries() {
         let resolved = vec![resolved("FOO", "bar"), resolved("BAZ", "qux")];
-        let cmd = build_command("true", &[], &resolved);
+        let cmd = build_command("true", &[], &resolved, &[]);
         let envs: Vec<_> = cmd
             .get_envs()
             .map(|(k, v)| (k.to_owned(), v.map(OsStr::to_owned)))
@@ -96,13 +114,13 @@ mod tests {
         // We verify indirectly: get_envs() reports only explicit modifications,
         // so a command with no resolved vars has zero env modifications (i.e.,
         // PATH/HOME/... pass through untouched to the child).
-        let cmd = build_command("true", &[], &[]);
+        let cmd = build_command("true", &[], &[], &[]);
         assert_eq!(cmd.get_envs().count(), 0);
     }
 
     #[test]
     fn build_command_passes_args_through() {
-        let cmd = build_command("echo", &["hello".to_owned(), "world".to_owned()], &[]);
+        let cmd = build_command("echo", &["hello".to_owned(), "world".to_owned()], &[], &[]);
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, vec![OsStr::new("hello"), OsStr::new("world")]);
     }
@@ -121,6 +139,7 @@ mod tests {
                 "printf '%s|%s' \"${PATH:-MISSING}\" \"${ENVOKE_TEST_VAR:-MISSING}\"".to_owned(),
             ],
             &resolved,
+            &[],
         );
         let output = cmd.output().expect("spawn sh");
         assert!(output.status.success());
@@ -150,9 +169,71 @@ mod tests {
                 "printf '%s' \"${CARGO_MANIFEST_DIR:-MISSING}\"".to_owned(),
             ],
             &resolved,
+            &[],
         );
         let output = cmd.output().expect("spawn sh");
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert_eq!(stdout, "from-resolved");
+    }
+
+    fn parse_config(yaml: &str) -> Config {
+        serde_yml::from_str(yaml).expect("valid config")
+    }
+
+    #[test]
+    fn omitted_names_lists_skipped_and_tag_excluded() {
+        let config = parse_config(
+            "
+variables:
+  KEPT:
+    default:
+      literal: x
+  SKIPPED:
+    default: skip
+  TAGGED_OUT:
+    tags: [vault]
+    default:
+      literal: y
+",
+        );
+        let resolved = vec![resolved("KEPT", "x")];
+        assert_eq!(
+            omitted_names(&config, &resolved),
+            vec!["SKIPPED", "TAGGED_OUT"]
+        );
+    }
+
+    #[test]
+    fn build_command_unset_removes_and_overlay_still_applies() {
+        let cmd = build_command("true", &[], &[resolved("FOO", "bar")], &["GONE"]);
+        let envs: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(OsStr::to_owned)))
+            .collect();
+        assert!(envs.iter().any(|(k, v)| k == "GONE" && v.is_none()));
+        assert!(
+            envs.iter()
+                .any(|(k, v)| k == "FOO" && v.as_deref() == Some(OsStr::new("bar")))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_unset_hides_inherited_variable() {
+        // Uses `CARGO_MANIFEST_DIR` as the inherited variable so the test only
+        // reads the process env and never mutates it.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let mut cmd = build_command(
+            "sh",
+            &[
+                "-c".to_owned(),
+                "printf '%s' \"${CARGO_MANIFEST_DIR-UNSET}\"".to_owned(),
+            ],
+            &[],
+            &["CARGO_MANIFEST_DIR"],
+        );
+        let output = cmd.output().expect("spawn sh");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout, "UNSET");
     }
 }

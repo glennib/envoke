@@ -194,6 +194,18 @@ struct ExecArgs {
     #[arg(env = "ENVOKE_ENV")]
     env: String,
 
+    /// Remove variables that are declared in the config but not resolved
+    /// from the child's environment.
+    ///
+    /// Without this flag, a variable that is skipped (`skip` source) or
+    /// excluded by the tag filter is left out of the overlay, so a value
+    /// inherited from envoke's own environment still reaches the child. With
+    /// it, every such variable is unset in the child, so the child sees
+    /// exactly what the config resolved for the names it declares. Variables
+    /// not declared in the config pass through unchanged.
+    #[arg(long, verbatim_doc_comment)]
+    unset_omitted: bool,
+
     /// Command to execute with resolved variables overlaid on the current
     /// environment. Everything after `--` is passed verbatim to the child.
     ///
@@ -425,10 +437,19 @@ fn cmd_exec(
     all_tags: bool,
     overrides: Vec<String>,
 ) -> miette::Result<()> {
-    let ExecArgs { env, command } = args;
+    let ExecArgs {
+        env,
+        unset_omitted,
+        command,
+    } = args;
     let config = load_config(config_path)?;
     let res = resolve_for(&config, &env, tags, all_tags, overrides, no_parallel)?;
-    exec::exec_command(&command, &res.resolved)
+    let unset = if unset_omitted {
+        exec::omitted_names(&config, &res.resolved)
+    } else {
+        Vec::new()
+    };
+    exec::exec_command(&command, &res.resolved, &unset)
 }
 
 fn main() -> miette::Result<()> {
@@ -598,6 +619,21 @@ mod cli_tests {
                 "me".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn exec_unset_omitted_parses() {
+        let cli =
+            Cli::try_parse_from(["envoke", "x", "prod", "--unset-omitted", "--", "psql"]).unwrap();
+        let Cmd::Exec(args) = cli.cmd else {
+            panic!("expected Exec subcommand");
+        };
+        assert!(args.unset_omitted);
+    }
+
+    #[test]
+    fn render_rejects_exec_only_unset_omitted_flag() {
+        assert!(Cli::try_parse_from(["envoke", "r", "prod", "--unset-omitted"]).is_err());
     }
 
     #[test]

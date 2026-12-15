@@ -165,6 +165,18 @@ envoke exec local -- npm run dev
 layered on top — any inherited variable with the same name as a resolved one is
 replaced. Variables not declared in `envoke.yaml` pass through unchanged.
 
+**Unsetting omitted variables.** A variable that is declared in
+`envoke.yaml` but not resolved — its source is `skip`, or the tag filter
+excluded it — is left out of the overlay, so a value inherited from your shell
+still reaches the child. Pass `--unset-omitted` to remove those variables from
+the child's environment instead:
+
+```sh
+export DEBUG_TOKEN=leftover
+envoke exec prod -- sh -c 'echo "${DEBUG_TOKEN-unset}"'                  # leftover
+envoke exec prod --unset-omitted -- sh -c 'echo "${DEBUG_TOKEN-unset}"'  # unset
+```
+
 **Process model.** On Unix, envoke replaces itself with the target process via
 `execvp` — the child keeps envoke's PID, TTY, and signal disposition, so
 `Ctrl-C` and `SIGTERM` behave exactly as if you had invoked the command
@@ -323,6 +335,9 @@ DEBUG_TOKEN:
     local:
       literal: debug-token-value
 ```
+
+With `envoke exec`, a skipped variable that is already set in the calling
+environment passes through to the child. Use `--unset-omitted` to remove it.
 
 ### Environments and defaults
 
@@ -533,6 +548,7 @@ Usable before *or* after the subcommand.
 | Option | Description |
 |--------|-------------|
 | `<ENV>` | Target environment name. Can also be set via the `ENVOKE_ENV` environment variable. |
+| `--unset-omitted` | Unset variables that are declared in the config but not resolved (skipped or excluded by tags) in the child's environment, instead of letting inherited values through. See [Running commands](#running-commands-with-resolved-variables). |
 | `-- <COMMAND>...` | Command to exec with resolved variables overlaid. See [Running commands](#running-commands-with-resolved-variables). The `--` separator is required. |
 
 ### Environment variables
