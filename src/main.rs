@@ -638,13 +638,15 @@ mod cli_tests {
 
     #[test]
     fn positional_without_double_dash_errors() {
-        // `envoke exec prod psql` should fail — the command must come after `--`.
+        // `envoke exec prod psql` should fail — the command must come after
+        // `--`.
         assert!(Cli::try_parse_from(["envoke", "exec", "prod", "psql"]).is_err());
     }
 
     #[test]
     fn meta_has_no_trailing_command() {
-        // `meta` does not collect a trailing command — `--` + extra args errors.
+        // `meta` does not collect a trailing command — `--` + extra args
+        // errors.
         assert!(Cli::try_parse_from(["envoke", "meta", "environments", "--", "psql"]).is_err());
     }
 

@@ -147,7 +147,8 @@ fn find_cycles(
     environment: &str,
 ) -> Vec<ResolveError> {
     // Build a reverse map: for each node, which nodes does it depend on?
-    // `dependents` maps dep -> [nodes that depend on dep], so we need the inverse.
+    // `dependents` maps dep -> [nodes that depend on dep], so we need the
+    // inverse.
     let mut dependencies: HashMap<String, Vec<String>> = HashMap::new();
     for (dep, nodes) in dependents {
         for node in nodes {
@@ -1092,8 +1093,8 @@ mod tests {
                 ),
             ]),
         };
-        // SECRET is excluded by tag filter (no matching tag), so CONN's template
-        // reference fails
+        // SECRET is excluded by tag filter (no matching tag), so CONN's
+        // template reference fails
         let err = resolve(&config, "local", &[], &[]).unwrap_err();
         assert!(err.iter().any(
             |e| matches!(&e.kind, ResolveErrorKind::UnknownReference { name } if name == "SECRET")

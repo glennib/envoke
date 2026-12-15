@@ -444,12 +444,13 @@ mod tests {
     #[test]
     fn test_dotenv_escape_filter_matrix() {
         // Load-bearing properties pinned here:
-        // - single-quoted form passes every byte through unchanged, including `$`, `"`,
-        //   `\`, literal tab;
+        // - single-quoted form passes every byte through unchanged, including
+        //   `$`, `"`, `\`, literal tab;
         // - double-quoted fallback is chosen *only* for `'` or newline;
-        // - in the fallback, `$` is escaped (so parsers that expand it don't corrupt
-        //   the value), `\r` and `\t` escape sequences are *not* emitted (dotenvy
-        //   rejects unknown escapes — literal tab/CR pass through instead).
+        // - in the fallback, `$` is escaped (so parsers that expand it don't
+        //   corrupt the value), `\r` and `\t` escape sequences are *not*
+        //   emitted (dotenvy rejects unknown escapes — literal tab/CR pass
+        //   through instead).
         for (input, expected) in DOTENV_MATRIX {
             assert_eq!(
                 &dotenv_escape(input),
