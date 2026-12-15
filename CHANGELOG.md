@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0](https://github.com/glennib/envoke/compare/v2.2.0...v2.3.0) - 2026-12-15
+
+### Added
+
+- print warnings by default
+- add global --log flag (env ENVOKE_LOG) for the tracing filter
+
 ## [2.2.0](https://github.com/glennib/envoke/compare/v2.1.7...v2.2.0) - 2026-12-15
 
 ### Added
