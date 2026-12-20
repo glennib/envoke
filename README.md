@@ -226,6 +226,24 @@ caching, the fallback environment, and other configuration options.
 The config file (default: `envoke.yaml`) has a single top-level key `variables`
 that maps variable names to their definitions.
 
+envoke rejects keys it doesn't know, so a typo such as `tag:` for `tags:` is an
+error instead of being silently ignored. The one exception is top-level keys
+starting with `x-`, which envoke ignores. Use them to hold YAML anchors that
+several variables share:
+
+```yaml
+x-local-db: &local-db
+  envs:
+    local:
+      literal: localhost
+
+variables:
+  DB_HOST:
+    <<: *local-db
+    default:
+      sh: vault kv get -field=host secret/db
+```
+
 ### Variable definition
 
 Each variable can have:

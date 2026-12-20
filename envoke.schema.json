@@ -40,6 +40,7 @@
       "type": "object"
     },
     "Override": {
+      "additionalProperties": false,
       "description": "An override provides alternative sources for a variable, activated via\nthe `--override` CLI flag.",
       "properties": {
         "default": {
@@ -161,6 +162,7 @@
       ]
     },
     "Variable": {
+      "additionalProperties": false,
       "description": "A single environment variable with per-environment sources.\n\nResolution requires either an `envs` entry matching the target environment\nor a `default`. If neither exists, resolution fails with a `NoConfig` error.",
       "properties": {
         "default": {
@@ -210,7 +212,11 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Top-level envoke configuration, typically loaded from `envoke.yaml`.",
+  "additionalProperties": false,
+  "description": "Top-level envoke configuration, typically loaded from `envoke.yaml`.\n\nApart from `variables`, only keys starting with `x-` are allowed; envoke\nignores them, so they can hold YAML anchors shared between variables.",
+  "patternProperties": {
+    "^x-": {}
+  },
   "properties": {
     "variables": {
       "additionalProperties": {
