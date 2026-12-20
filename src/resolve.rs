@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::collections::VecDeque;
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::mpsc;
@@ -48,14 +47,15 @@ fn template_references(tmpl: &str) -> Result<HashSet<String>, minijinja::Error> 
     Ok(parsed.undeclared_variables(false))
 }
 
-/// Topologically sort variables so dependencies are resolved before dependents.
+/// Group variables into dependency levels: each variable's dependencies are
+/// all in earlier levels, so the variables within one level are independent
+/// of each other. Names within a level are sorted.
 ///
-/// Returns the sorted variable names, or a list of errors for cycles or unknown
-/// references.
-fn topological_sort(
+/// Returns the levels, or a list of errors for cycles or unknown references.
+fn topological_levels(
     variables: &BTreeMap<String, Source>,
     environment: &str,
-) -> Result<Vec<String>, Vec<ResolveError>> {
+) -> Result<Vec<Vec<String>>, Vec<ResolveError>> {
     let mut in_degree: HashMap<String, usize> = HashMap::new();
     let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
     let mut errors = Vec::new();
@@ -101,40 +101,39 @@ fn topological_sort(
         return Err(errors);
     }
 
-    // Kahn's algorithm.
-    let mut queue: VecDeque<String> = in_degree
+    // Kahn's algorithm, one level at a time.
+    let mut level: Vec<String> = in_degree
         .iter()
         .filter(|(_, deg)| **deg == 0)
         .map(|(name, _)| name.clone())
         .collect();
-    let mut queue_vec: Vec<String> = queue.drain(..).collect();
-    queue_vec.sort_unstable();
-    queue = queue_vec.into_iter().collect();
+    level.sort_unstable();
 
-    let mut sorted = Vec::new();
+    let mut levels = Vec::new();
+    let mut sorted_count = 0;
 
-    while let Some(name) = queue.pop_front() {
-        sorted.push(name.clone());
-        if let Some(deps) = dependents.get(&name) {
-            let mut next = Vec::new();
-            for dep in deps {
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for name in &level {
+            for dep in dependents.get(name).into_iter().flatten() {
                 let deg = in_degree.get_mut(dep).expect("in_degree entry must exist");
                 *deg -= 1;
                 if *deg == 0 {
                     next.push(dep.clone());
                 }
             }
-            next.sort_unstable();
-            queue.extend(next);
         }
+        next.sort_unstable();
+        sorted_count += level.len();
+        levels.push(std::mem::replace(&mut level, next));
     }
 
-    if sorted.len() != variables.len() {
+    if sorted_count != variables.len() {
         let errors = find_cycles(&in_degree, &dependents, environment);
         return Err(errors);
     }
 
-    Ok(sorted)
+    Ok(levels)
 }
 
 /// Trace cycles among nodes that remain after Kahn's algorithm.
@@ -333,15 +332,16 @@ fn resolve_source(
 ///
 /// # Concurrency
 ///
-/// Literals and templates always run on the main thread in topological order.
-/// When `parallel` is true, `cmd:` / `sh:` sources are resolved by a bounded
-/// worker pool of at most [`MAX_EXTERNAL_JOBS`] threads — so a config with N
-/// external sources never spawns more than `min(N, MAX_EXTERNAL_JOBS)`
-/// concurrent subprocesses. Workers pull jobs from a shared queue. When
-/// `parallel` is false, external sources are resolved sequentially in
-/// topological order. Errors from the parallel phase are batched (all workers
-/// run to completion before any error is returned); the sequential phase
-/// fails fast on the first error.
+/// Variables are resolved one dependency level at a time (see
+/// [`topological_levels`]). Literals and templates always run on the main
+/// thread. When `parallel` is true, the `cmd:` / `sh:` sources of a level
+/// are resolved by a bounded worker pool of at most [`MAX_EXTERNAL_JOBS`]
+/// threads — so a level with N external sources never spawns more than
+/// `min(N, MAX_EXTERNAL_JOBS)` concurrent subprocesses. Workers pull jobs
+/// from a shared queue. Errors are batched per level: every variable in the
+/// level runs before the errors are returned, and later levels don't run.
+/// When `parallel` is false, everything is resolved sequentially in
+/// topological order and the first error is returned immediately.
 pub fn resolve_all(
     config: &Config,
     environment: &str,
@@ -441,146 +441,110 @@ pub fn resolve_all(
         return Err(errors);
     }
 
-    let order = topological_sort(&sources, environment)?;
+    let levels = topological_levels(&sources, environment)?;
+    let resolve_one = |name: &str, resolved: &HashMap<String, String>| {
+        resolve_source(
+            &sources[name],
+            name,
+            environment,
+            tags,
+            overrides,
+            timestamp,
+            resolved,
+        )
+    };
 
-    // Partition into three groups: literals (instant), external commands
-    // (subprocess I/O — worth parallelizing), and templates (depend on
-    // previously resolved values — must stay sequential).
-    let mut literals: Vec<&String> = Vec::new();
-    let mut external: Vec<&String> = Vec::new();
-    let mut templates: Vec<&String> = Vec::new();
-
-    for name in &order {
-        match &sources[name.as_str()] {
-            Source::Literal(_) => literals.push(name),
-            Source::Cmd(_) | Source::Sh(_) => external.push(name),
-            Source::Template(_) => templates.push(name),
-            Source::Skip => unreachable!("skip sources are filtered before resolution"),
-        }
-    }
-
-    // Resolve literals inline — no I/O, no threads needed.
     let mut resolved_values: HashMap<String, String> = HashMap::new();
 
-    for name in &literals {
-        let source = &sources[name.as_str()];
-        let value = resolve_source(
-            source,
-            name,
-            environment,
-            tags,
-            overrides,
-            timestamp,
-            &resolved_values,
-        )
-        .map_err(|e| vec![e])?;
-        resolved_values.insert((*name).clone(), value);
-    }
+    if parallel {
+        for level in &levels {
+            let (external, inline): (Vec<&String>, Vec<&String>) = level
+                .iter()
+                .partition(|name| matches!(sources[name.as_str()], Source::Cmd(_) | Source::Sh(_)));
 
-    // Resolve cmd/sh sources — in parallel via a bounded worker pool, or
-    // sequentially if parallel resolution is disabled.
-    if parallel && !external.is_empty() {
-        let pool_size = external.len().min(MAX_EXTERNAL_JOBS);
-        let resolved_ref = &resolved_values;
-        let sources_ref = &sources;
+            let mut results: Vec<(String, Result<String, ResolveError>)> = inline
+                .into_iter()
+                .map(|name| (name.clone(), resolve_one(name, &resolved_values)))
+                .collect();
+            results.extend(resolve_in_pool(&external, &resolve_one, &resolved_values));
 
-        let (job_tx, job_rx) = mpsc::channel::<&String>();
-        let (res_tx, res_rx) = mpsc::channel::<(String, Result<String, ResolveError>)>();
-        let job_rx = Mutex::new(job_rx);
-
-        let results: Vec<(String, Result<String, ResolveError>)> = std::thread::scope(|s| {
-            for _ in 0..pool_size {
-                let job_rx = &job_rx;
-                let res_tx = res_tx.clone();
-                s.spawn(move || {
-                    loop {
-                        // Short critical section: pull one job, release
-                        // the lock, then do the (slow) subprocess work.
-                        let next = job_rx.lock().expect("job queue mutex poisoned").recv();
-                        let Ok(name) = next else { return };
-                        let source = &sources_ref[name.as_str()];
-                        let value = resolve_source(
-                            source,
-                            name,
-                            environment,
-                            tags,
-                            overrides,
-                            timestamp,
-                            resolved_ref,
-                        );
-                        if res_tx.send((name.clone(), value)).is_err() {
-                            return;
-                        }
+            let mut errors: Vec<ResolveError> = Vec::new();
+            for (name, result) in results {
+                match result {
+                    Ok(value) => {
+                        resolved_values.insert(name, value);
                     }
-                });
-            }
-            for name in external.iter().copied() {
-                job_tx.send(name).expect("workers still alive");
-            }
-            drop(job_tx);
-            drop(res_tx);
-            res_rx.into_iter().collect()
-        });
-
-        let mut errors: Vec<ResolveError> = Vec::new();
-        for (name, result) in results {
-            match result {
-                Ok(value) => {
-                    resolved_values.insert(name, value);
+                    Err(e) => errors.push(e),
                 }
-                Err(e) => errors.push(e),
             }
-        }
-        if !errors.is_empty() {
-            return Err(errors);
+            if !errors.is_empty() {
+                return Err(errors);
+            }
         }
     } else {
-        for name in &external {
-            let source = &sources[name.as_str()];
-            let value = resolve_source(
-                source,
-                name,
-                environment,
-                tags,
-                overrides,
-                timestamp,
-                &resolved_values,
-            )
-            .map_err(|e| vec![e])?;
-            resolved_values.insert((*name).clone(), value);
+        for name in levels.iter().flatten() {
+            let value = resolve_one(name, &resolved_values).map_err(|e| vec![e])?;
+            resolved_values.insert(name.clone(), value);
         }
     }
 
-    // Resolve templates sequentially in topological order.
-    for name in &templates {
-        let source = &sources[name.as_str()];
-        let value = resolve_source(
-            source,
+    let mut results: Vec<Resolved> = levels
+        .into_iter()
+        .flatten()
+        .map(|name| Resolved {
+            description: config.variables[&name].description.clone(),
+            value: resolved_values.remove(&name).unwrap(),
             name,
-            environment,
-            tags,
-            overrides,
-            timestamp,
-            &resolved_values,
-        )
-        .map_err(|e| vec![e])?;
-        resolved_values.insert((*name).clone(), value);
-    }
-
-    let mut results: Vec<Resolved> = order
-        .iter()
-        .map(|name| {
-            let description = config.variables[name].description.clone();
-            Resolved {
-                name: name.clone(),
-                value: resolved_values.remove(name.as_str()).unwrap(),
-                description,
-            }
         })
         .collect();
     results.sort_by(|a, b| a.name.cmp(&b.name));
 
     Ok(results)
+}
+
+/// Resolve `names` on a worker pool of at most [`MAX_EXTERNAL_JOBS`]
+/// threads, returning each name with its result in completion order.
+fn resolve_in_pool<F>(
+    names: &[&String],
+    resolve_one: &F,
+    resolved: &HashMap<String, String>,
+) -> Vec<(String, Result<String, ResolveError>)>
+where
+    F: Fn(&str, &HashMap<String, String>) -> Result<String, ResolveError> + Sync,
+{
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let pool_size = names.len().min(MAX_EXTERNAL_JOBS);
+
+    let (job_tx, job_rx) = mpsc::channel::<&String>();
+    let (res_tx, res_rx) = mpsc::channel::<(String, Result<String, ResolveError>)>();
+    let job_rx = Mutex::new(job_rx);
+
+    std::thread::scope(|s| {
+        for _ in 0..pool_size {
+            let job_rx = &job_rx;
+            let res_tx = res_tx.clone();
+            s.spawn(move || {
+                loop {
+                    // Short critical section: pull one job, release the
+                    // lock, then do the (slow) subprocess work.
+                    let next = job_rx.lock().expect("job queue mutex poisoned").recv();
+                    let Ok(name) = next else { return };
+                    let value = resolve_one(name, resolved);
+                    if res_tx.send((name.clone(), value)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        for name in names.iter().copied() {
+            job_tx.send(name).expect("workers still alive");
+        }
+        drop(job_tx);
+        drop(res_tx);
+        res_rx.into_iter().collect()
+    })
 }
 
 #[cfg(test)]
@@ -660,6 +624,19 @@ mod tests {
             refs,
             HashSet::from(["USER".to_owned(), "PASS".to_owned(), "DB".to_owned()])
         );
+    }
+
+    #[test]
+    fn test_topological_levels_group_independent_variables() {
+        let sources = BTreeMap::from([
+            ("A".to_owned(), literal("a")),
+            ("B".to_owned(), template("{{ A }}")),
+            ("C".to_owned(), template("{{ B }}{{ A }}")),
+            ("D".to_owned(), sh("echo d")),
+            ("E".to_owned(), template("{{ D }}")),
+        ]);
+        let levels = topological_levels(&sources, "local").unwrap();
+        assert_eq!(levels, [vec!["A", "D"], vec!["B", "E"], vec!["C"]]);
     }
 
     #[test]
