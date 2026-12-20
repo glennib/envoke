@@ -215,12 +215,23 @@ fn find_cycles(
 
 /// Run `command` (program followed by its arguments) and return its stdout
 /// with trailing whitespace stripped.
+///
+/// The child inherits envoke's environment plus `ENVOKE_ENV`, `ENVOKE_TAGS`
+/// and `ENVOKE_OVERRIDES` (comma-separated), mirroring `meta.environment`,
+/// `meta.tags` and `meta.overrides` in templates.
 fn run_external(
     command: Vec<String>,
     variable: &str,
     environment: &str,
+    tags: &[String],
+    overrides: &[String],
 ) -> Result<String, ResolveError> {
-    let output = Command::new(&command[0]).args(&command[1..]).output();
+    let output = Command::new(&command[0])
+        .args(&command[1..])
+        .env("ENVOKE_ENV", environment)
+        .env("ENVOKE_TAGS", tags.join(","))
+        .env("ENVOKE_OVERRIDES", overrides.join(","))
+        .output();
     let error = |kind| ResolveError {
         variable: variable.to_owned(),
         environment: environment.to_owned(),
@@ -266,14 +277,14 @@ fn resolve_source(
         }
         Source::Cmd(args) => {
             debug!(variable, ?args, "executing command");
-            let value = run_external(args.clone(), variable, environment)?;
+            let value = run_external(args.clone(), variable, environment, tags, overrides)?;
             debug!(variable, "resolved from command");
             Ok(value)
         }
         Source::Sh(script) => {
             debug!(variable, %script, "executing shell script");
             let command = vec!["sh".to_owned(), "-c".to_owned(), script.clone()];
-            let value = run_external(command, variable, environment)?;
+            let value = run_external(command, variable, environment, tags, overrides)?;
             debug!(variable, "resolved from shell script");
             Ok(value)
         }
@@ -1632,6 +1643,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resolved[0].value, "vault,oauth");
+    }
+
+    #[test]
+    fn test_sh_sees_envoke_metadata() {
+        let config = Config {
+            variables: BTreeMap::from([(
+                "META".to_owned(),
+                var_with_default(
+                    sh("echo \"$ENVOKE_ENV|$ENVOKE_TAGS|$ENVOKE_OVERRIDES\""),
+                    BTreeMap::new(),
+                ),
+            )]),
+        };
+        let resolved = resolve(
+            &config,
+            "staging",
+            &["vault".to_owned(), "oauth".to_owned()],
+            &["fast".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(resolved[0].value, "staging|vault,oauth|fast");
+
+        let resolved = resolve(&config, "local", &[], &[]).unwrap();
+        assert_eq!(resolved[0].value, "local||");
+    }
+
+    #[test]
+    fn test_cmd_sees_envoke_env() {
+        let config = Config {
+            variables: BTreeMap::from([(
+                "ENV".to_owned(),
+                var_with_default(cmd(vec!["printenv", "ENVOKE_ENV"]), BTreeMap::new()),
+            )]),
+        };
+        let resolved = resolve(&config, "prod", &[], &[]).unwrap();
+        assert_eq!(resolved[0].value, "prod");
     }
 
     #[test]

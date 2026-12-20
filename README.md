@@ -276,6 +276,33 @@ TIMESTAMP:
     sh: date -u +%Y-%m-%dT%H:%M:%SZ
 ```
 
+#### Environment of `cmd` and `sh`
+
+`cmd` and `sh` run with envoke's own environment plus:
+
+| Variable | Value |
+|----------|-------|
+| `ENVOKE_ENV` | The target environment name (same as `meta.environment`). |
+| `ENVOKE_TAGS` | Active tags, comma-separated (same as `meta.tags`). |
+| `ENVOKE_OVERRIDES` | Active overrides, comma-separated (same as `meta.overrides`). |
+
+This lets one command serve every environment instead of a copy per
+environment:
+
+```yaml
+DATABASE_PASSWORD:
+  default:
+    sh: >-
+      gcloud secrets versions access latest --secret=db-password
+      --project="myapp-$ENVOKE_ENV"
+  envs:
+    local:
+      literal: devpassword
+```
+
+A nested `envoke` call inside a script picks up the same environment through
+`ENVOKE_ENV`.
+
 #### `template`
 
 A [minijinja](https://github.com/mitsuhiko/minijinja) template string, compatible
@@ -557,7 +584,7 @@ Usable before *or* after the subcommand.
 
 | Variable | Description |
 |----------|-------------|
-| `ENVOKE_ENV` | Fallback for the `<ENV>` positional on `render` and `exec`. |
+| `ENVOKE_ENV` | Fallback for the `<ENV>` positional on `render` and `exec`. envoke also sets it (with `ENVOKE_TAGS` and `ENVOKE_OVERRIDES`) for `cmd` and `sh` sources; see [Environment of `cmd` and `sh`](#environment-of-cmd-and-sh). |
 
 ### JSON Schema
 
