@@ -135,6 +135,51 @@ mod tests {
         }
     }
 
+    /// Fenced ```yaml blocks in README.md. Blocks that hold only variable
+    /// definitions are wrapped in `variables:` so they parse as a `Config`;
+    /// a block starting with `# envoke.yaml` presents itself as a whole file
+    /// and is never wrapped. Blocks whose body is a `# ...` placeholder are
+    /// skipped.
+    fn readme_yaml_blocks() -> Vec<(usize, String)> {
+        let readme = include_str!("../README.md");
+        let mut blocks = Vec::new();
+        let mut current: Option<(usize, Vec<&str>)> = None;
+        for (idx, line) in readme.lines().enumerate() {
+            match &mut current {
+                None if line.trim_end() == "```yaml" => current = Some((idx + 2, Vec::new())),
+                None => {}
+                Some((start, body)) if line.trim_end() == "```" => {
+                    blocks.push((*start, body.join("\n")));
+                    current = None;
+                }
+                Some((_, body)) => body.push(line),
+            }
+        }
+        blocks
+            .into_iter()
+            .filter(|(_, body)| !body.lines().any(|l| l.trim() == "# ..."))
+            .map(|(start, body)| {
+                if body.starts_with("# envoke.yaml") || body.lines().any(|l| l == "variables:") {
+                    (start, body)
+                } else {
+                    let indented: Vec<String> = body.lines().map(|l| format!("  {l}")).collect();
+                    (start, format!("variables:\n{}", indented.join("\n")))
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn readme_yaml_examples_parse() {
+        let blocks = readme_yaml_blocks();
+        assert!(blocks.len() >= 10, "expected README yaml examples");
+        for (line, yaml) in blocks {
+            if let Err(e) = serde_yml::from_str::<Config>(&yaml) {
+                panic!("README.md yaml block at line {line} does not parse: {e}\n{yaml}");
+            }
+        }
+    }
+
     #[test]
     fn environments_from_envs_and_overrides() {
         let config = make_config(vec![(

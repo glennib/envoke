@@ -28,12 +28,13 @@ or Vault — and let envoke handle the composition:
 
 ```yaml
 # envoke.yaml
-DB_PASS:
-  envs:
-    prod:
-      sh: op read "op://prod/db/password"     # fetched via 1Password CLI
-    local:
-      literal: devpassword
+variables:
+  DB_PASS:
+    envs:
+      prod:
+        sh: op read "op://prod/db/password"     # fetched via 1Password CLI
+      local:
+        literal: devpassword
 ```
 
 envoke doesn't hook into the shell like `direnv` or other `.env` loaders, but produces structured output and renders flexibly.
@@ -361,7 +362,7 @@ LOG_LEVEL:
 Tags gate variables behind explicit opt-in. The typical use case: your config
 includes a `VAULT_SECRET` whose value is fetched by an expensive `sh: vault kv
 get …` command. You don't want that command to run every time someone runs
-`envoke local` during day-to-day development — only when they actually need the
+`envoke render local` during day-to-day development — only when they actually need the
 secret. Tag it with `vault`, and the variable is included only when `--tag
 vault` is passed.
 
