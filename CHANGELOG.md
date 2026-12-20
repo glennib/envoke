@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.1](https://github.com/glennib/envoke/compare/v2.4.0...v2.4.1) - 2026-12-20
+
+### Fixed
+
+- reject duplicate keys in envoke.yaml
+- reject unknown keys in envoke.yaml
+
 ## [2.4.0](https://github.com/glennib/envoke/compare/v2.3.0...v2.4.0) - 2026-12-20
 
 ### Added
