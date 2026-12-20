@@ -541,7 +541,7 @@ Usable before *or* after the subcommand.
 | Option | Description |
 |--------|-------------|
 | `<ENV>` | Target environment name (e.g. `local`, `prod`). Can also be set via the `ENVOKE_ENV` environment variable. |
-| `-o, --output <PATH>` | Write output to a file instead of stdout. |
+| `-o, --output <PATH>` | Write output to a file instead of stdout. On Unix, a new file is created with mode `0600` (owner only); an existing file keeps its mode, with a warning if other users can read it. |
 | `-f, --format <FORMAT>` | Select a built-in output preset: `dotenv` (default), `shell-export`, `json`, `yaml`, `k8s-secret`, `github-actions`, `terraform-tfvars`. See [Output formats](#output-formats). Conflicts with `--template`. |
 | `--template <PATH>` | Use a custom output template file instead of a preset. See [Custom templates](#custom-templates). |
 

@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::IsTerminal;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -318,6 +319,32 @@ fn run() -> miette::Result<()> {
     }
 }
 
+/// Write rendered output to `path`.
+///
+/// Rendered output usually holds secrets, so on Unix a file that does not
+/// exist yet is created with mode 0600. An existing file keeps its mode; if
+/// that lets group or others read it, a warning is logged.
+fn write_output(path: &Path, content: &str) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = file.metadata()?;
+        let mode = metadata.permissions().mode() & 0o777;
+        if metadata.is_file() && mode & 0o044 != 0 {
+            tracing::warn!(
+                "{} is readable by other users (mode {mode:o}); consider `chmod 600`",
+                path.display()
+            );
+        }
+    }
+    file.write_all(content.as_bytes())
+}
+
 fn load_config(config_path: &Path) -> miette::Result<config::Config> {
     let yaml = fs::read_to_string(config_path)
         .into_diagnostic()
@@ -440,7 +467,7 @@ fn cmd_render(
     };
 
     if let Some(path) = &args.output {
-        fs::write(path, &content)
+        write_output(path, &content)
             .into_diagnostic()
             .with_context(|| format!("failed to write {}", path.display()))?;
         if !quiet {
@@ -804,5 +831,48 @@ mod cli_tests {
     fn log_defaults_to_warn() {
         let cli = Cli::try_parse_from(["envoke", "r", "prod"]).unwrap();
         assert_eq!(cli.log, "warn");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod output_tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::path::PathBuf;
+
+    use super::write_output;
+
+    fn mode_of(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("envoke-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn write_output_creates_owner_only_file() {
+        let dir = scratch_dir("write-new");
+        let path = dir.join(".env");
+        write_output(&path, "A='1'\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A='1'\n");
+        assert_eq!(mode_of(&path), 0o600);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn write_output_keeps_existing_mode_and_truncates() {
+        let dir = scratch_dir("write-existing");
+        let path = dir.join(".env");
+        fs::write(&path, "OLD='longer previous content'\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        write_output(&path, "A='1'\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A='1'\n");
+        assert_eq!(mode_of(&path), 0o640);
+        fs::remove_dir_all(dir).unwrap();
     }
 }
