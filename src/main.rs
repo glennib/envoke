@@ -351,8 +351,13 @@ fn load_config(config_path: &Path) -> miette::Result<config::Config> {
         .with_context(|| format!("failed to read {}", config_path.display()))?;
     config::Config::from_yaml(&yaml).map_err(|e| {
         let file = config_path.display().to_string();
-        serde_saphyr::miette::to_miette_report(&e, &yaml, &file)
-            .wrap_err(format!("failed to parse {file}"))
+        serde_saphyr::miette::to_miette_report_with_formatter(
+            &e,
+            &yaml,
+            &file,
+            &serde_saphyr::UserMessageFormatter,
+        )
+        .wrap_err(format!("failed to parse {file}"))
     })
 }
 
