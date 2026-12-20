@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0](https://github.com/glennib/envoke/compare/v2.3.0...v2.4.0) - 2026-12-20
+
+### Added
+
+- let cmd and sh sources read other variables via `vars`
+- expose environment, tags and overrides to cmd and sh sources
+
+### Fixed
+
+- create --output files with owner-only permissions
+- replace deprecated serde_yml with serde-saphyr
+
+### Other
+
+- resolve variables one dependency level at a time
+- share subprocess handling between cmd and sh sources
+- fix README examples that no longer match the config format
+
 ## [2.3.0](https://github.com/glennib/envoke/compare/v2.2.0...v2.3.0) - 2026-12-15
 
 ### Added
