@@ -1,5 +1,44 @@
 {
   "$defs": {
+    "CmdSource": {
+      "anyOf": [
+        {
+          "description": "The executable followed by its arguments.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "$ref": "#/$defs/CmdSourceMap"
+        }
+      ]
+    },
+    "CmdSourceMap": {
+      "additionalProperties": false,
+      "description": "Map form of a `cmd` source.",
+      "properties": {
+        "args": {
+          "description": "The executable followed by its arguments.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "vars": {
+          "default": [],
+          "description": "Other variables to resolve first and pass to the command as\nenvironment variables of the same name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "args"
+      ],
+      "type": "object"
+    },
     "Override": {
       "description": "An override provides alternative sources for a variable, activated via\nthe `--override` CLI flag.",
       "properties": {
@@ -26,6 +65,39 @@
       },
       "type": "object"
     },
+    "ShSource": {
+      "anyOf": [
+        {
+          "description": "The script, run via `sh -c`.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/ShSourceMap"
+        }
+      ]
+    },
+    "ShSourceMap": {
+      "additionalProperties": false,
+      "description": "Map form of an `sh` source.",
+      "properties": {
+        "script": {
+          "description": "The script, run via `sh -c`.",
+          "type": "string"
+        },
+        "vars": {
+          "default": [],
+          "description": "Other variables to resolve first and pass to the script as\nenvironment variables of the same name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "script"
+      ],
+      "type": "object"
+    },
     "Source": {
       "description": "How to obtain the value for a variable in a given environment.",
       "oneOf": [
@@ -47,10 +119,7 @@
           "description": "A command to execute; stdout is captured with trailing whitespace\nstripped.",
           "properties": {
             "cmd": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
+              "$ref": "#/$defs/CmdSource"
             }
           },
           "required": [
@@ -63,7 +132,7 @@
           "description": "A shell script to execute via `sh -c`; stdout is captured with trailing\nwhitespace stripped.",
           "properties": {
             "sh": {
-              "type": "string"
+              "$ref": "#/$defs/ShSource"
             }
           },
           "required": [

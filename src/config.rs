@@ -59,10 +59,10 @@ pub enum Source {
     Literal(String),
     /// A command to execute; stdout is captured with trailing whitespace
     /// stripped.
-    Cmd(Vec<String>),
+    Cmd(CmdSource),
     /// A shell script to execute via `sh -c`; stdout is captured with trailing
     /// whitespace stripped.
-    Sh(String),
+    Sh(ShSource),
     /// A minijinja (Jinja2) template string. Reference other variables with
     /// `{{ VAR_NAME }}` or metadata like `{{ meta.environment }}`.
     Template(String),
@@ -75,9 +75,157 @@ impl Source {
     /// Validate that the source is well-formed.
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
-            Self::Cmd(args) if args.is_empty() => Err("`cmd` must have at least one element"),
+            Self::Cmd(cmd) if cmd.args.is_empty() => Err("`cmd` must have at least one element"),
             _ => Ok(()),
         }
+    }
+}
+
+/// A `cmd` source. YAML surface: either the argument list
+/// (`cmd: [git, rev-parse, HEAD]`) or a map with `args` and `vars`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CmdSource {
+    /// The executable followed by its arguments.
+    pub args: Vec<String>,
+    /// Variables resolved before the command runs and passed to it as
+    /// environment variables of the same name.
+    pub vars: Vec<String>,
+}
+
+/// An `sh` source. YAML surface: either the script (`sh: date -u`) or a map
+/// with `script` and `vars`.
+#[derive(Debug, Clone, Serialize)]
+pub struct ShSource {
+    /// The script, run via `sh -c`.
+    pub script: String,
+    /// Variables resolved before the script runs and passed to it as
+    /// environment variables of the same name.
+    pub vars: Vec<String>,
+}
+
+/// Map form of a `cmd` source.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CmdSourceMap {
+    /// The executable followed by its arguments.
+    args: Vec<String>,
+    /// Other variables to resolve first and pass to the command as
+    /// environment variables of the same name.
+    #[serde(default)]
+    vars: Vec<String>,
+}
+
+/// Map form of an `sh` source.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ShSourceMap {
+    /// The script, run via `sh -c`.
+    script: String,
+    /// Other variables to resolve first and pass to the script as
+    /// environment variables of the same name.
+    #[serde(default)]
+    vars: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for CmdSource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = CmdSource;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a list of command arguments, or a map with `args` and `vars`")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<CmdSource, A::Error> {
+                let args = Vec::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))?;
+                Ok(CmdSource {
+                    args,
+                    vars: Vec::new(),
+                })
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<CmdSource, A::Error> {
+                let CmdSourceMap { args, vars } =
+                    CmdSourceMap::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(CmdSource { args, vars })
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for ShSource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = ShSource;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a shell script, or a map with `script` and `vars`")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, script: &str) -> Result<ShSource, E> {
+                Ok(ShSource {
+                    script: script.to_owned(),
+                    vars: Vec::new(),
+                })
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<ShSource, A::Error> {
+                let ShSourceMap { script, vars } =
+                    ShSourceMap::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(ShSource { script, vars })
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+impl JsonSchema for CmdSource {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "CmdSource".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "anyOf": [
+                {
+                    "description": "The executable followed by its arguments.",
+                    "type": "array",
+                    "items": { "type": "string" }
+                },
+                generator.subschema_for::<CmdSourceMap>()
+            ]
+        })
+    }
+}
+
+impl JsonSchema for ShSource {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ShSource".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "anyOf": [
+                {
+                    "description": "The script, run via `sh -c`.",
+                    "type": "string"
+                },
+                generator.subschema_for::<ShSourceMap>()
+            ]
+        })
     }
 }
 
@@ -230,13 +378,78 @@ mod tests {
         assert_eq!(a.description.as_deref(), Some("d"));
         assert_eq!(a.tags, ["t"]);
         assert!(matches!(&a.default, Some(Source::Literal(s)) if s == "a"));
-        assert!(matches!(&a.envs["cmd_env"], Source::Cmd(v) if v == &["echo", "hi"]));
-        assert!(matches!(&a.envs["sh_env"], Source::Sh(s) if s == "echo hi"));
+        assert!(
+            matches!(&a.envs["cmd_env"], Source::Cmd(c) if c.args == ["echo", "hi"] && c.vars.is_empty())
+        );
+        assert!(
+            matches!(&a.envs["sh_env"], Source::Sh(s) if s.script == "echo hi" && s.vars.is_empty())
+        );
         assert!(matches!(&a.envs["tmpl_env"], Source::Template(s) if s == "{{ B }}"));
         assert!(matches!(a.envs["skip_env"], Source::Skip));
         let o = &a.overrides["o"];
         assert!(matches!(o.default, Some(Source::Skip)));
         assert!(matches!(&o.envs["sh_env"], Source::Literal(s) if s == "o"));
+    }
+
+    #[test]
+    fn parses_cmd_and_sh_map_forms() {
+        let config = Config::from_yaml(
+            "variables:
+  A:
+    envs:
+      c:
+        cmd:
+          args: [psql, -h]
+          vars: [DB_HOST]
+      s:
+        sh:
+          script: echo \"$DB_HOST\"
+          vars: [DB_HOST, DB_PORT]
+      s_no_vars:
+        sh:
+          script: date
+",
+        )
+        .unwrap();
+        let envs = &config.variables["A"].envs;
+        assert!(
+            matches!(&envs["c"], Source::Cmd(c) if c.args == ["psql", "-h"] && c.vars == ["DB_HOST"])
+        );
+        assert!(matches!(&envs["s"], Source::Sh(s)
+            if s.script == "echo \"$DB_HOST\"" && s.vars == ["DB_HOST", "DB_PORT"]));
+        assert!(
+            matches!(&envs["s_no_vars"], Source::Sh(s) if s.script == "date" && s.vars.is_empty())
+        );
+    }
+
+    #[test]
+    fn cmd_arguments_keep_unquoted_scalars_as_written() {
+        let source = parse_default("      cmd: [sleep, 1, true]\n").unwrap();
+        assert!(matches!(source, Some(Source::Cmd(c)) if c.args == ["sleep", "1", "true"]));
+    }
+
+    #[test]
+    fn rejects_malformed_cmd_and_sh_maps() {
+        for (name, yaml) in [
+            ("sh map without script", "      sh:\n        vars: [B]\n"),
+            (
+                "sh map with unknown key",
+                "      sh:\n        scirpt: date\n",
+            ),
+            ("cmd map without args", "      cmd:\n        vars: [B]\n"),
+            (
+                "cmd map with unknown key",
+                "      cmd:\n        args: [a]\n        var: [B]\n",
+            ),
+            (
+                "vars as a string",
+                "      sh:\n        script: date\n        vars: B\n",
+            ),
+        ] {
+            assert!(parse_default(yaml).is_err(), "{name} should be rejected");
+        }
+        let err = parse_default("      sh:\n        scirpt: date\n").unwrap_err();
+        assert!(err.contains("unknown field `scirpt`"), "{err}");
     }
 
     #[test]

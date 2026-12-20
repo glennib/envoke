@@ -65,9 +65,9 @@ fn topological_levels(
     }
 
     for (name, source) in variables {
-        if let Source::Template(tmpl) = source {
-            let refs = match template_references(tmpl) {
-                Ok(refs) => refs,
+        let refs: Vec<String> = match source {
+            Source::Template(tmpl) => match template_references(tmpl) {
+                Ok(refs) => refs.into_iter().filter(|dep| dep != "meta").collect(),
                 Err(e) => {
                     errors.push(ResolveError {
                         variable: name.clone(),
@@ -78,22 +78,22 @@ fn topological_levels(
                     });
                     continue;
                 }
-            };
-            for dep in refs {
-                if dep == "meta" {
-                    continue;
-                }
-                if !variables.contains_key(&dep) {
-                    errors.push(ResolveError {
-                        variable: name.clone(),
-                        environment: environment.to_owned(),
-                        kind: ResolveErrorKind::UnknownReference { name: dep },
-                    });
-                    continue;
-                }
-                *in_degree.entry(name.clone()).or_insert(0) += 1;
-                dependents.entry(dep).or_default().push(name.clone());
+            },
+            Source::Cmd(cmd) => cmd.vars.clone(),
+            Source::Sh(sh) => sh.vars.clone(),
+            Source::Literal(_) | Source::Skip => continue,
+        };
+        for dep in refs {
+            if !variables.contains_key(&dep) {
+                errors.push(ResolveError {
+                    variable: name.clone(),
+                    environment: environment.to_owned(),
+                    kind: ResolveErrorKind::UnknownReference { name: dep },
+                });
+                continue;
             }
+            *in_degree.entry(name.clone()).or_insert(0) += 1;
+            dependents.entry(dep).or_default().push(name.clone());
         }
     }
 
@@ -217,9 +217,12 @@ fn find_cycles(
 ///
 /// The child inherits envoke's environment plus `ENVOKE_ENV`, `ENVOKE_TAGS`
 /// and `ENVOKE_OVERRIDES` (comma-separated), mirroring `meta.environment`,
-/// `meta.tags` and `meta.overrides` in templates.
+/// `meta.tags` and `meta.overrides` in templates. Each name in `vars` is then
+/// set to its value from `resolved`, which must already contain it.
 fn run_external(
     command: Vec<String>,
+    vars: &[String],
+    resolved: &HashMap<String, String>,
     variable: &str,
     environment: &str,
     tags: &[String],
@@ -230,6 +233,7 @@ fn run_external(
         .env("ENVOKE_ENV", environment)
         .env("ENVOKE_TAGS", tags.join(","))
         .env("ENVOKE_OVERRIDES", overrides.join(","))
+        .envs(vars.iter().map(|name| (name, &resolved[name])))
         .output();
     let error = |kind| ResolveError {
         variable: variable.to_owned(),
@@ -274,16 +278,32 @@ fn resolve_source(
             debug!(variable, "resolved from literal");
             Ok(value.clone())
         }
-        Source::Cmd(args) => {
-            debug!(variable, ?args, "executing command");
-            let value = run_external(args.clone(), variable, environment, tags, overrides)?;
+        Source::Cmd(cmd) => {
+            debug!(variable, args = ?cmd.args, vars = ?cmd.vars, "executing command");
+            let value = run_external(
+                cmd.args.clone(),
+                &cmd.vars,
+                resolved,
+                variable,
+                environment,
+                tags,
+                overrides,
+            )?;
             debug!(variable, "resolved from command");
             Ok(value)
         }
-        Source::Sh(script) => {
-            debug!(variable, %script, "executing shell script");
-            let command = vec!["sh".to_owned(), "-c".to_owned(), script.clone()];
-            let value = run_external(command, variable, environment, tags, overrides)?;
+        Source::Sh(sh) => {
+            debug!(variable, script = %sh.script, vars = ?sh.vars, "executing shell script");
+            let command = vec!["sh".to_owned(), "-c".to_owned(), sh.script.clone()];
+            let value = run_external(
+                command,
+                &sh.vars,
+                resolved,
+                variable,
+                environment,
+                tags,
+                overrides,
+            )?;
             debug!(variable, "resolved from shell script");
             Ok(value)
         }
@@ -572,11 +592,25 @@ mod tests {
     }
 
     fn cmd(args: Vec<&str>) -> Source {
-        Source::Cmd(args.into_iter().map(ToOwned::to_owned).collect())
+        cmd_with_vars(args, vec![])
+    }
+
+    fn cmd_with_vars(args: Vec<&str>, vars: Vec<&str>) -> Source {
+        Source::Cmd(crate::config::CmdSource {
+            args: args.into_iter().map(ToOwned::to_owned).collect(),
+            vars: vars.into_iter().map(ToOwned::to_owned).collect(),
+        })
     }
 
     fn sh(script: &str) -> Source {
-        Source::Sh(script.to_owned())
+        sh_with_vars(script, vec![])
+    }
+
+    fn sh_with_vars(script: &str, vars: Vec<&str>) -> Source {
+        Source::Sh(crate::config::ShSource {
+            script: script.to_owned(),
+            vars: vars.into_iter().map(ToOwned::to_owned).collect(),
+        })
     }
 
     fn skip() -> Source {
@@ -911,6 +945,94 @@ mod tests {
         };
         let resolved = resolve(&config, "local", &[], &[]).unwrap();
         assert_eq!(resolved[0].value, "hello");
+    }
+
+    fn defaults(vars: Vec<(&str, Source)>) -> Config {
+        Config {
+            variables: vars
+                .into_iter()
+                .map(|(name, source)| (name.to_owned(), var_with_default(source, BTreeMap::new())))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn test_external_sources_read_declared_vars_across_levels() {
+        // HOST (literal) -> URL (sh) -> LABEL (template) -> LEN (cmd)
+        let config = defaults(vec![
+            ("HOST", literal("db.internal")),
+            (
+                "URL",
+                sh_with_vars("echo \"postgres://$HOST/$ENVOKE_ENV\"", vec!["HOST"]),
+            ),
+            ("LABEL", template("url={{ URL }}")),
+            (
+                "LEN",
+                cmd_with_vars(
+                    vec!["sh", "-c", "printf %s \"$LABEL\" | wc -c"],
+                    vec!["LABEL"],
+                ),
+            ),
+        ]);
+        for parallel in [true, false] {
+            let resolved = resolve_all(&config, "prod", &[], &[], TS, parallel).unwrap();
+            let get = |n: &str| resolved.iter().find(|r| r.name == n).unwrap().value.clone();
+            assert_eq!(
+                get("URL"),
+                "postgres://db.internal/prod",
+                "parallel={parallel}"
+            );
+            assert_eq!(get("LABEL"), "url=postgres://db.internal/prod");
+            assert_eq!(get("LEN").trim(), "31");
+        }
+    }
+
+    #[test]
+    fn test_undeclared_vars_are_not_passed() {
+        let config = defaults(vec![
+            ("SECRET", literal("s3cret")),
+            ("PEEK", sh("printf '%s' \"${SECRET:-unset}\"")),
+        ]);
+        let resolved = resolve(&config, "local", &[], &[]).unwrap();
+        let peek = resolved.iter().find(|r| r.name == "PEEK").unwrap();
+        assert_eq!(peek.value, "unset");
+    }
+
+    #[test]
+    fn test_vars_unknown_reference() {
+        let config = defaults(vec![("A", sh_with_vars("true", vec!["MISSING"]))]);
+        let errors = resolve(&config, "local", &[], &[]).unwrap_err();
+        assert!(errors.iter().any(
+            |e| matches!(&e.kind, ResolveErrorKind::UnknownReference { name } if name == "MISSING")
+        ));
+    }
+
+    #[test]
+    fn test_vars_cycle_through_template() {
+        let config = defaults(vec![
+            ("A", sh_with_vars("echo a", vec!["B"])),
+            ("B", template("{{ A }}")),
+        ]);
+        let errors = resolve(&config, "local", &[], &[]).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| matches!(&e.kind, ResolveErrorKind::CircularDependency { .. }))
+        );
+    }
+
+    #[test]
+    fn test_vars_failed_dependency_stops_dependents() {
+        let config = defaults(vec![
+            ("BROKEN", sh("exit 3")),
+            (
+                "USES",
+                sh_with_vars("touch /nonexistent-dir/should-not-run", vec!["BROKEN"]),
+            ),
+        ]);
+        let errors = resolve(&config, "local", &[], &[]).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].variable, "BROKEN");
     }
 
     // --- Tag filtering tests ---

@@ -303,6 +303,39 @@ DATABASE_PASSWORD:
 A nested `envoke` call inside a script picks up the same environment through
 `ENVOKE_ENV`.
 
+#### Passing other variables to `cmd` and `sh`
+
+To use other variables in a command, write the source as a map and list them
+under `vars`. envoke resolves those variables first and sets each one in the
+command's environment under its own name. Variables that aren't listed are
+not passed.
+
+```yaml
+GCP_PROJECT:
+  default:
+    template: "myapp-{{ meta.environment }}"
+
+DATABASE_PASSWORD:
+  default:
+    sh:
+      script: gcloud secrets versions access latest --secret=db-password --project="$GCP_PROJECT"
+      vars: [GCP_PROJECT]
+
+SCHEMA_VERSION:
+  default:
+    cmd:
+      args: [migrate-tool, current-version]
+      vars: [DATABASE_PASSWORD]
+```
+
+The map form of `sh` takes `script` and `vars`; the map form of `cmd` takes
+`args` and `vars`. Listed variables follow the same rules as template
+references: they must exist in the target environment (not skipped or
+excluded by tags), and cycles are reported as errors.
+
+Reading values from the environment rather than pasting them into the script
+avoids shell quoting problems with values that contain spaces, quotes or `$`.
+
 #### `template`
 
 A [minijinja](https://github.com/mitsuhiko/minijinja) template string, compatible
