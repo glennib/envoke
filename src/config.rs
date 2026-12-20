@@ -6,10 +6,75 @@ use serde::Deserialize;
 use serde::Serialize;
 
 /// Top-level envoke configuration, typically loaded from `envoke.yaml`.
+///
+/// Apart from `variables`, only keys starting with `x-` are allowed; envoke
+/// ignores them, so they can hold YAML anchors shared between variables.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(from = "RawConfig")]
 pub struct Config {
     /// Map of variable names to their definitions.
     pub variables: BTreeMap<String, Variable>,
+}
+
+/// Top-level envoke configuration, typically loaded from `envoke.yaml`.
+///
+/// Apart from `variables`, only keys starting with `x-` are allowed; envoke
+/// ignores them, so they can hold YAML anchors shared between variables.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(
+    rename = "Config",
+    extend("patternProperties" = { "^x-": {} }, "additionalProperties" = false)
+)]
+struct RawConfig {
+    /// Map of variable names to their definitions.
+    variables: BTreeMap<String, Variable>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    _extensions: Extensions,
+}
+
+impl From<RawConfig> for Config {
+    fn from(raw: RawConfig) -> Self {
+        Self {
+            variables: raw.variables,
+        }
+    }
+}
+
+/// The `x-` keys of a [`RawConfig`]. Deserializing it fails on any other
+/// key, which is how unknown top-level keys are rejected: `flatten` can't be
+/// combined with `deny_unknown_fields`.
+struct Extensions;
+
+impl<'de> Deserialize<'de> for Extensions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Extensions;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a map of `x-` prefixed keys")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Extensions, A::Error> {
+                while let Some(key) = map.next_key::<String>()? {
+                    if !key.starts_with("x-") {
+                        return Err(serde::de::Error::custom(format!(
+                            "unknown field `{key}`, expected `variables` or a key starting with `x-`"
+                        )));
+                    }
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+                Ok(Extensions)
+            }
+        }
+
+        deserializer.deserialize_map(Visitor)
+    }
 }
 
 /// A single environment variable with per-environment sources.
@@ -17,6 +82,7 @@ pub struct Config {
 /// Resolution requires either an `envs` entry matching the target environment
 /// or a `default`. If neither exists, resolution fails with a `NoConfig` error.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Variable {
     /// Human-readable description, rendered as a comment in output.
     pub description: Option<String>,
@@ -42,6 +108,7 @@ pub struct Variable {
 /// An override provides alternative sources for a variable, activated via
 /// the `--override` CLI flag.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Override {
     /// Fallback source for this override when the environment has no entry.
     #[serde(default)]
@@ -532,6 +599,49 @@ mod tests {
         assert!(
             matches!(&config.variables["A"].default, Some(Source::Literal(s)) if s == "second")
         );
+    }
+
+    #[test]
+    fn rejects_unknown_variable_and_override_keys() {
+        let err = Config::from_yaml("variables:\n  A:\n    tag: [vault]\n    default: skip\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown field `tag`"), "{err}");
+        assert!(err.contains("line 3"), "{err}");
+
+        let err = Config::from_yaml(
+            "variables:\n  A:\n    default: skip\n    overrides:\n      o:\n        defualt: skip\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unknown field `defualt`"), "{err}");
+    }
+
+    #[test]
+    fn rejects_unknown_top_level_keys() {
+        let err = Config::from_yaml("variables: {}\nversion: 2\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown field `version`"), "{err}");
+    }
+
+    #[test]
+    fn allows_x_prefixed_top_level_keys_for_anchors() {
+        let config = Config::from_yaml(
+            "x-db: &db
+  description: database
+  default:
+    literal: localhost
+x-unused: [1, 2]
+variables:
+  DB_HOST:
+    <<: *db
+",
+        )
+        .unwrap();
+        let db = &config.variables["DB_HOST"];
+        assert_eq!(db.description.as_deref(), Some("database"));
+        assert!(matches!(&db.default, Some(Source::Literal(s)) if s == "localhost"));
     }
 
     #[test]
