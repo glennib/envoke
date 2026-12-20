@@ -177,7 +177,7 @@ mod tests {
     }
 
     fn parse_config(yaml: &str) -> Config {
-        serde_yml::from_str(yaml).expect("valid config")
+        Config::from_yaml(yaml).expect("valid config")
     }
 
     #[test]

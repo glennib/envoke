@@ -27,12 +27,10 @@ pub struct Variable {
     pub tags: Vec<String>,
     /// Fallback source used when the requested environment has no entry in
     /// `envs`.
-    #[serde(default, with = "serde_yml::with::singleton_map_optional")]
-    #[schemars(with = "Option<Source>")]
+    #[serde(default)]
     pub default: Option<Source>,
     /// Map of environment names to value sources.
-    #[serde(default, with = "serde_yml::with::singleton_map_recursive")]
-    #[schemars(with = "BTreeMap<String, Source>")]
+    #[serde(default)]
     pub envs: BTreeMap<String, Source>,
     /// Named overrides that can be activated via `--override` on the CLI.
     /// Each override provides alternative `default`/`envs` sources that
@@ -46,12 +44,10 @@ pub struct Variable {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Override {
     /// Fallback source for this override when the environment has no entry.
-    #[serde(default, with = "serde_yml::with::singleton_map_optional")]
-    #[schemars(with = "Option<Source>")]
+    #[serde(default)]
     pub default: Option<Source>,
     /// Map of environment names to value sources for this override.
-    #[serde(default, with = "serde_yml::with::singleton_map_recursive")]
-    #[schemars(with = "BTreeMap<String, Source>")]
+    #[serde(default)]
     pub envs: BTreeMap<String, Source>,
 }
 
@@ -86,6 +82,16 @@ impl Source {
 }
 
 impl Config {
+    /// Parse a configuration from YAML text.
+    ///
+    /// Duplicate mapping keys are accepted and the last occurrence wins.
+    pub fn from_yaml(yaml: &str) -> Result<Self, serde_saphyr::Error> {
+        let options = serde_saphyr::options! {
+            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::LastWins,
+        };
+        serde_saphyr::from_str_with_options(yaml, options)
+    }
+
     /// Returns sorted, deduplicated environment names found across all
     /// variables' `envs` maps and override `envs` maps.
     pub fn environments(&self) -> Vec<String> {
@@ -174,10 +180,157 @@ mod tests {
         let blocks = readme_yaml_blocks();
         assert!(blocks.len() >= 10, "expected README yaml examples");
         for (line, yaml) in blocks {
-            if let Err(e) = serde_yml::from_str::<Config>(&yaml) {
+            if let Err(e) = Config::from_yaml(&yaml) {
                 panic!("README.md yaml block at line {line} does not parse: {e}\n{yaml}");
             }
         }
+    }
+
+    fn parse_default(source_yaml: &str) -> Result<Option<Source>, String> {
+        let yaml = format!("variables:\n  A:\n    default:\n{source_yaml}");
+        Config::from_yaml(&yaml)
+            .map(|mut c| c.variables.remove("A").unwrap().default)
+            .map_err(|e| e.to_string())
+    }
+
+    fn literal_of(source: Option<Source>) -> String {
+        match source {
+            Some(Source::Literal(s)) => s,
+            other => panic!("expected literal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_every_source_kind() {
+        let config = Config::from_yaml(
+            "variables:
+  A:
+    description: d
+    tags: [t]
+    default:
+      literal: a
+    envs:
+      cmd_env:
+        cmd: [echo, hi]
+      sh_env:
+        sh: echo hi
+      tmpl_env:
+        template: '{{ B }}'
+      skip_env: skip
+    overrides:
+      o:
+        default: skip
+        envs:
+          sh_env:
+            literal: o
+",
+        )
+        .unwrap();
+        let a = &config.variables["A"];
+        assert_eq!(a.description.as_deref(), Some("d"));
+        assert_eq!(a.tags, ["t"]);
+        assert!(matches!(&a.default, Some(Source::Literal(s)) if s == "a"));
+        assert!(matches!(&a.envs["cmd_env"], Source::Cmd(v) if v == &["echo", "hi"]));
+        assert!(matches!(&a.envs["sh_env"], Source::Sh(s) if s == "echo hi"));
+        assert!(matches!(&a.envs["tmpl_env"], Source::Template(s) if s == "{{ B }}"));
+        assert!(matches!(a.envs["skip_env"], Source::Skip));
+        let o = &a.overrides["o"];
+        assert!(matches!(o.default, Some(Source::Skip)));
+        assert!(matches!(&o.envs["sh_env"], Source::Literal(s) if s == "o"));
+    }
+
+    #[test]
+    fn unquoted_scalars_in_literal_are_kept_as_written() {
+        for (yaml, expected) in [
+            ("5432", "5432"),
+            ("true", "true"),
+            ("yes", "yes"),
+            ("off", "off"),
+            ("1.50", "1.50"),
+            ("0755", "0755"),
+        ] {
+            let source = parse_default(&format!("      literal: {yaml}\n")).unwrap();
+            assert_eq!(literal_of(source), expected, "literal: {yaml}");
+        }
+    }
+
+    #[test]
+    fn block_scalar_literal_keeps_newlines() {
+        let source = parse_default("      literal: |\n        l1\n        l2\n").unwrap();
+        assert_eq!(literal_of(source), "l1\nl2\n");
+    }
+
+    #[test]
+    fn rejects_malformed_sources() {
+        for (name, yaml) in [
+            ("null literal", "      literal: ~\n"),
+            ("skip with a value", "      skip: true\n"),
+            ("two source keys", "      literal: a\n      sh: b\n"),
+            ("unknown source kind", "      shell: a\n"),
+            ("cmd as a string", "      cmd: echo\n"),
+        ] {
+            assert!(parse_default(yaml).is_err(), "{name} should be rejected");
+        }
+    }
+
+    #[test]
+    fn unknown_source_kind_error_names_the_variants() {
+        let err = parse_default("      shell: a\n").unwrap_err();
+        assert!(err.contains("unknown variant `shell`"), "{err}");
+        assert!(err.contains("`literal`"), "{err}");
+    }
+
+    #[test]
+    fn anchors_and_merge_keys_are_resolved() {
+        let config = Config::from_yaml(
+            "variables:
+  A: &base
+    description: shared
+    default: &src
+      literal: a
+  B:
+    <<: *base
+    tags: [b]
+  C:
+    default: *src
+",
+        )
+        .unwrap();
+        let b = &config.variables["B"];
+        assert_eq!(b.description.as_deref(), Some("shared"));
+        assert_eq!(b.tags, ["b"]);
+        assert!(matches!(&b.default, Some(Source::Literal(s)) if s == "a"));
+        assert!(matches!(&config.variables["C"].default, Some(Source::Literal(s)) if s == "a"));
+    }
+
+    #[test]
+    fn duplicate_keys_last_wins() {
+        let config = Config::from_yaml(
+            "variables:
+  A:
+    default:
+      literal: first
+  A:
+    default:
+      literal: second
+",
+        )
+        .unwrap();
+        assert!(
+            matches!(&config.variables["A"].default, Some(Source::Literal(s)) if s == "second")
+        );
+    }
+
+    #[test]
+    fn empty_and_missing_variables() {
+        assert!(
+            Config::from_yaml("variables: {}\n")
+                .unwrap()
+                .variables
+                .is_empty()
+        );
+        assert!(Config::from_yaml("variables:\n").is_err());
+        assert!(Config::from_yaml("{}\n").is_err());
     }
 
     #[test]

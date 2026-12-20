@@ -389,7 +389,7 @@ mod tests {
     fn test_format_yaml_round_trips() {
         let output = render_format(&format_fixture(), Format::Yaml).unwrap();
         let parsed: BTreeMap<String, String> =
-            serde_yml::from_str(&output).expect("yaml output should parse");
+            serde_saphyr::from_str(&output).expect("yaml output should parse");
         assert_eq!(parsed.get("A").map(String::as_str), Some("hello"));
         assert_eq!(
             parsed.get("B").map(String::as_str),
@@ -493,8 +493,8 @@ mod tests {
     #[test]
     fn test_format_k8s_secret_parses() {
         let output = render_format(&format_fixture(), Format::K8sSecret).unwrap();
-        let parsed: serde_yml::Value =
-            serde_yml::from_str(&output).expect("k8s-secret output should parse");
+        let parsed: serde_json::Value =
+            serde_saphyr::from_str(&output).expect("k8s-secret output should parse");
         assert_eq!(parsed["kind"].as_str(), Some("Secret"));
         assert_eq!(parsed["apiVersion"].as_str(), Some("v1"));
         assert_eq!(parsed["metadata"]["name"].as_str(), Some("envoke-local"));
@@ -519,11 +519,11 @@ mod tests {
         assert_eq!(parsed.get("S").map(String::as_str), Some(value));
 
         let yaml = render_format(&ctx, Format::Yaml).unwrap();
-        let parsed: BTreeMap<String, String> = serde_yml::from_str(&yaml).unwrap();
+        let parsed: BTreeMap<String, String> = serde_saphyr::from_str(&yaml).unwrap();
         assert_eq!(parsed.get("S").map(String::as_str), Some(value));
 
         let k8s = render_format(&ctx, Format::K8sSecret).unwrap();
-        let parsed: serde_yml::Value = serde_yml::from_str(&k8s).unwrap();
+        let parsed: serde_json::Value = serde_saphyr::from_str(&k8s).unwrap();
         assert_eq!(parsed["stringData"]["S"].as_str(), Some(value));
     }
 
@@ -532,8 +532,8 @@ mod tests {
         let mut ctx = format_fixture();
         ctx.meta.environment = "Prod_EU".to_owned();
         let output = render_format(&ctx, Format::K8sSecret).unwrap();
-        let parsed: serde_yml::Value =
-            serde_yml::from_str(&output).expect("k8s-secret output should parse");
+        let parsed: serde_json::Value =
+            serde_saphyr::from_str(&output).expect("k8s-secret output should parse");
         assert_eq!(parsed["metadata"]["name"].as_str(), Some("envoke-prod-eu"));
     }
 

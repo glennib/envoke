@@ -322,9 +322,11 @@ fn load_config(config_path: &Path) -> miette::Result<config::Config> {
     let yaml = fs::read_to_string(config_path)
         .into_diagnostic()
         .with_context(|| format!("failed to read {}", config_path.display()))?;
-    serde_yml::from_str(&yaml)
-        .into_diagnostic()
-        .with_context(|| format!("failed to parse {}", config_path.display()))
+    config::Config::from_yaml(&yaml).map_err(|e| {
+        let file = config_path.display().to_string();
+        serde_saphyr::miette::to_miette_report(&e, &yaml, &file)
+            .wrap_err(format!("failed to parse {file}"))
+    })
 }
 
 fn cmd_meta(config_path: &Path, target: MetaTarget) -> miette::Result<()> {
