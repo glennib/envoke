@@ -213,6 +213,42 @@ fn find_cycles(
     errors
 }
 
+/// Run `command` (program followed by its arguments) and return its stdout
+/// with trailing whitespace stripped.
+fn run_external(
+    command: Vec<String>,
+    variable: &str,
+    environment: &str,
+) -> Result<String, ResolveError> {
+    let output = Command::new(&command[0]).args(&command[1..]).output();
+    let error = |kind| ResolveError {
+        variable: variable.to_owned(),
+        environment: environment.to_owned(),
+        kind,
+    };
+    let output = match output {
+        Ok(output) => output,
+        Err(e) => {
+            return Err(error(ResolveErrorKind::CmdFailed {
+                command,
+                reason: e.to_string(),
+            }));
+        }
+    };
+
+    if !output.status.success() {
+        return Err(error(ResolveErrorKind::CmdNonZero {
+            command,
+            exit_code: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        }));
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_owned())
+}
+
 /// Resolve a single source to its string value.
 fn resolve_source(
     source: &Source,
@@ -230,66 +266,14 @@ fn resolve_source(
         }
         Source::Cmd(args) => {
             debug!(variable, ?args, "executing command");
-            let output = Command::new(&args[0])
-                .args(&args[1..])
-                .output()
-                .map_err(|e| ResolveError {
-                    variable: variable.to_owned(),
-                    environment: environment.to_owned(),
-                    kind: ResolveErrorKind::CmdFailed {
-                        command: args.clone(),
-                        reason: e.to_string(),
-                    },
-                })?;
-
-            if !output.status.success() {
-                return Err(ResolveError {
-                    variable: variable.to_owned(),
-                    environment: environment.to_owned(),
-                    kind: ResolveErrorKind::CmdNonZero {
-                        command: args.clone(),
-                        exit_code: output.status.code(),
-                        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-                    },
-                });
-            }
-
-            let value = String::from_utf8_lossy(&output.stdout)
-                .trim_end()
-                .to_owned();
+            let value = run_external(args.clone(), variable, environment)?;
             debug!(variable, "resolved from command");
             Ok(value)
         }
         Source::Sh(script) => {
-            let command = vec!["sh".to_owned(), "-c".to_owned(), script.clone()];
             debug!(variable, %script, "executing shell script");
-            let output = Command::new("sh")
-                .args(["-c", script])
-                .output()
-                .map_err(|e| ResolveError {
-                    variable: variable.to_owned(),
-                    environment: environment.to_owned(),
-                    kind: ResolveErrorKind::CmdFailed {
-                        command: command.clone(),
-                        reason: e.to_string(),
-                    },
-                })?;
-
-            if !output.status.success() {
-                return Err(ResolveError {
-                    variable: variable.to_owned(),
-                    environment: environment.to_owned(),
-                    kind: ResolveErrorKind::CmdNonZero {
-                        command,
-                        exit_code: output.status.code(),
-                        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-                    },
-                });
-            }
-
-            let value = String::from_utf8_lossy(&output.stdout)
-                .trim_end()
-                .to_owned();
+            let command = vec!["sh".to_owned(), "-c".to_owned(), script.clone()];
+            let value = run_external(command, variable, environment)?;
             debug!(variable, "resolved from shell script");
             Ok(value)
         }
