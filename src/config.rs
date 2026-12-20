@@ -299,10 +299,10 @@ impl JsonSchema for ShSource {
 impl Config {
     /// Parse a configuration from YAML text.
     ///
-    /// Duplicate mapping keys are accepted and the last occurrence wins.
+    /// Duplicate mapping keys are an error.
     pub fn from_yaml(yaml: &str) -> Result<Self, serde_saphyr::Error> {
         let options = serde_saphyr::options! {
-            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::LastWins,
+            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
         };
         serde_saphyr::from_str_with_options(yaml, options)
     }
@@ -584,21 +584,35 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_keys_last_wins() {
+    fn rejects_duplicate_keys() {
+        for (name, yaml) in [
+            (
+                "variable",
+                "variables:\n  A:\n    default: skip\n  A:\n    default: skip\n",
+            ),
+            (
+                "environment",
+                "variables:\n  A:\n    envs:\n      prod: skip\n      prod: skip\n",
+            ),
+            (
+                "field",
+                "variables:\n  A:\n    default: skip\n    default: skip\n",
+            ),
+        ] {
+            let err = Config::from_yaml(yaml).expect_err(name).to_string();
+            assert!(err.contains("duplicate mapping key"), "{name}: {err}");
+        }
+    }
+
+    #[test]
+    fn merge_keys_may_be_overridden_by_explicit_keys() {
+        // `<<` merges are not duplicates: an explicit key overrides the
+        // merged one.
         let config = Config::from_yaml(
-            "variables:
-  A:
-    default:
-      literal: first
-  A:
-    default:
-      literal: second
-",
+            "x-base: &base\n  description: base\n  default: skip\nvariables:\n  A:\n    <<: *base\n    description: own\n",
         )
         .unwrap();
-        assert!(
-            matches!(&config.variables["A"].default, Some(Source::Literal(s)) if s == "second")
-        );
+        assert_eq!(config.variables["A"].description.as_deref(), Some("own"));
     }
 
     #[test]

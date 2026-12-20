@@ -227,7 +227,10 @@ The config file (default: `envoke.yaml`) has a single top-level key `variables`
 that maps variable names to their definitions.
 
 envoke rejects keys it doesn't know, so a typo such as `tag:` for `tags:` is an
-error instead of being silently ignored. The one exception is top-level keys
+error instead of being silently ignored. A key that appears twice in the same
+map (for example the same variable defined twice) is also an error; a key set
+explicitly next to a `<<` merge still overrides the merged value. The one
+exception to unknown keys is top-level keys
 starting with `x-`, which envoke ignores. Use them to hold YAML anchors that
 several variables share:
 
