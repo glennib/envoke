@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.2](https://github.com/glennib/envoke/compare/v2.4.1...v2.4.2) - 2026-12-26
+
+### Other
+
+- *(deps)* update rust crate serde-saphyr to v3.2.0 ([#179](https://github.com/glennib/envoke/pull/179))
+- *(deps)* update rust to v1.101.0 ([#178](https://github.com/glennib/envoke/pull/178))
+- *(deps)* update rust crate thiserror to v2.0.24 ([#177](https://github.com/glennib/envoke/pull/177))
+- *(deps)* update rust crate thiserror to v2.0.23 ([#176](https://github.com/glennib/envoke/pull/176))
+- *(deps)* lock file maintenance ([#174](https://github.com/glennib/envoke/pull/174))
+- *(deps)* update dependency cargo-binstall to v1.31.0 ([#173](https://github.com/glennib/envoke/pull/173))
+
 ## [2.4.1](https://github.com/glennib/envoke/compare/v2.4.0...v2.4.1) - 2026-12-20
 
 ### Fixed
