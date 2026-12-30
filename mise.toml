@@ -1,6 +1,6 @@
 [tools]
 "cargo:cargo-dist" = "0.34.0"
-"cargo:cargo-nextest" = "0.9.154"
+"cargo:cargo-nextest" = "0.9.155"
 "cargo:release-plz" = "0.5.1"
 cargo-binstall = "1.31.0"
 jq = "1.8.2"
